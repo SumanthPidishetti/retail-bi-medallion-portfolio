@@ -13,8 +13,15 @@ DEFAULT_ONLINE_RETAIL_URL = (
     "https://archive.ics.uci.edu/ml/machine-learning-databases/00502/online_retail_II.xlsx"
 )
 
+SQL_PIPELINE_FILES = [
+    "01_bronze_ingestion.sql",
+    "02_quarantine_validation.sql",
+    "03_silver_transformation.sql",
+    "04_gold_star_schema.sql",
+]
 
-def load_env_file(env_path: Path = Path(".env")) -> None:
+
+def load_env_file(env_path: Path) -> None:
     """Load simple KEY=VALUE pairs from a local .env file if present."""
     if not env_path.exists():
         return
@@ -147,137 +154,11 @@ def load_optional_region_lookup(
     return None
 
 
-def build_medallion_tables(
+def register_region_lookup(
     con: duckdb.DuckDBPyConnection,
-    bronze_df: pd.DataFrame,
     region_lookup_df: Optional[pd.DataFrame],
-) -> Dict[str, int]:
-    """Execute Bronze, Quarantine, Silver, and Gold Star Schema SQL transformations."""
-    con.register("stage_raw_bronze", bronze_df)
-
-    # 1. BRONZE: Raw ingestion as strings + source_sheet lineage
-    con.execute(
-        """
-        CREATE OR REPLACE TABLE bronze_sales AS
-        SELECT
-            CAST(invoice_no AS VARCHAR) AS invoice_no,
-            CAST(stock_code AS VARCHAR) AS stock_code,
-            CAST(description AS VARCHAR) AS description,
-            CAST(quantity AS VARCHAR) AS quantity,
-            CAST(invoice_date AS VARCHAR) AS invoice_date,
-            CAST(unit_price AS VARCHAR) AS unit_price,
-            CAST(customer_id AS VARCHAR) AS customer_id,
-            CAST(country AS VARCHAR) AS country,
-            CAST(source_sheet AS VARCHAR) AS source_sheet
-        FROM stage_raw_bronze;
-        """
-    )
-
-    parsed_cte = """
-        WITH typed_attempt AS (
-            SELECT
-                NULLIF(TRIM(invoice_no), '') AS invoice_no_clean,
-                NULLIF(TRIM(stock_code), '') AS stock_code_clean,
-                NULLIF(TRIM(description), '') AS description_clean,
-                TRY_CAST(NULLIF(TRIM(quantity), '') AS DOUBLE) AS qty_num,
-                TRY_CAST(NULLIF(TRIM(unit_price), '') AS DOUBLE) AS price_num,
-                COALESCE(
-                    TRY_CAST(invoice_date AS TIMESTAMP),
-                    TRY_STRPTIME(TRIM(invoice_date), '%Y-%m-%d %H:%M:%S'),
-                    TRY_STRPTIME(TRIM(invoice_date), '%Y-%m-%d %H:%M'),
-                    TRY_STRPTIME(TRIM(invoice_date), '%d/%m/%Y %H:%M'),
-                    TRY_STRPTIME(TRIM(invoice_date), '%m/%d/%Y %H:%M'),
-                    TRY_STRPTIME(TRIM(invoice_date), '%d-%m-%Y %H:%M')
-                ) AS invoice_ts,
-                NULLIF(TRIM(customer_id), '') AS customer_id_clean,
-                NULLIF(TRIM(country), '') AS country_clean,
-                source_sheet
-            FROM bronze_sales
-        ),
-        flagged AS (
-            SELECT
-                *,
-                CASE
-                    WHEN invoice_no_clean IS NULL THEN 'missing_invoice_no'
-                    WHEN UPPER(invoice_no_clean) LIKE 'C%' THEN 'cancelled_invoice'
-                    WHEN stock_code_clean IS NULL THEN 'missing_stock_code'
-                    WHEN qty_num IS NULL OR qty_num <= 0 THEN 'invalid_or_non_positive_quantity'
-                    WHEN price_num IS NULL OR price_num < 0 THEN 'invalid_or_negative_unit_price'
-                    WHEN invoice_ts IS NULL THEN 'invalid_invoice_date'
-                    ELSE NULL
-                END AS quarantine_reason
-            FROM typed_attempt
-        )
-    """
-
-    # 2. QUARANTINE: Isolate invalid/cancelled records with reason
-    con.execute(
-        f"""
-        CREATE OR REPLACE TABLE quarantine_sales AS
-        {parsed_cte}
-        SELECT
-            invoice_no_clean AS invoice_no,
-            stock_code_clean AS stock_code,
-            description_clean AS description,
-            qty_num AS quantity,
-            invoice_ts AS invoice_date,
-            price_num AS unit_price,
-            customer_id_clean AS customer_id,
-            country_clean AS country,
-            source_sheet,
-            quarantine_reason
-        FROM flagged
-        WHERE quarantine_reason IS NOT NULL;
-        """
-    )
-
-    # 3. SILVER: Clean, type-cast, compute line_total, standardize, and deduplicate
-    con.execute(
-        f"""
-        CREATE OR REPLACE TABLE silver_sales AS
-        {parsed_cte},
-        valid_rows AS (
-            SELECT
-                invoice_no_clean AS invoice_no,
-                UPPER(stock_code_clean) AS stock_code,
-                COALESCE(description_clean, 'Unknown Product') AS description,
-                CAST(ROUND(qty_num) AS BIGINT) AS quantity,
-                invoice_ts AS invoice_date,
-                CAST(price_num AS DOUBLE) AS unit_price,
-                CAST(ROUND(qty_num) AS BIGINT) * CAST(price_num AS DOUBLE) AS line_total,
-                customer_id_clean AS customer_id,
-                COALESCE(country_clean, 'Unspecified') AS country,
-                source_sheet,
-                ROW_NUMBER() OVER (
-                    PARTITION BY
-                        invoice_no_clean,
-                        UPPER(stock_code_clean),
-                        invoice_ts,
-                        CAST(ROUND(qty_num) AS BIGINT),
-                        CAST(price_num AS DOUBLE),
-                        COALESCE(country_clean, 'Unspecified')
-                    ORDER BY source_sheet, invoice_ts
-                ) AS row_num
-            FROM flagged
-            WHERE quarantine_reason IS NULL
-        )
-        SELECT
-            invoice_no,
-            stock_code,
-            description,
-            quantity,
-            invoice_date,
-            unit_price,
-            line_total,
-            customer_id,
-            country,
-            source_sheet
-        FROM valid_rows
-        WHERE row_num = 1;
-        """
-    )
-
-    # Optional region lookup table for Gold dim_region
+) -> None:
+    """Register normalized optional region lookup table for SQL consumption."""
     if region_lookup_df is not None and not region_lookup_df.empty:
         lookup_norm = region_lookup_df.copy()
         lookup_norm.columns = [
@@ -288,103 +169,28 @@ def build_medallion_tables(
             con.register(
                 "stage_region_lookup", lookup_norm[["country", "region_group"]].dropna()
             )
-        else:
-            con.execute(
-                "CREATE OR REPLACE TEMP TABLE stage_region_lookup (country VARCHAR, region_group VARCHAR);"
-            )
-    else:
-        con.execute(
-            "CREATE OR REPLACE TEMP TABLE stage_region_lookup (country VARCHAR, region_group VARCHAR);"
-        )
-
-    # 4. GOLD STAR SCHEMA: dim_date, dim_product, dim_region, fact_sales
-    con.execute(
-        """
-        CREATE OR REPLACE TABLE dim_date AS
-        WITH distinct_dates AS (
-            SELECT DISTINCT CAST(invoice_date AS DATE) AS full_date
-            FROM silver_sales
-        )
-        SELECT
-            CAST(STRFTIME(full_date, '%Y%m%d') AS INTEGER) AS date_key,
-            full_date,
-            CAST(EXTRACT(YEAR FROM full_date) AS INTEGER) AS year,
-            CAST(EXTRACT(MONTH FROM full_date) AS INTEGER) AS month,
-            STRFTIME(full_date, '%B') AS month_name,
-            CAST(EXTRACT(DAY FROM full_date) AS INTEGER) AS day,
-            STRFTIME(full_date, '%A') AS day_of_week
-        FROM distinct_dates
-        ORDER BY full_date;
-        """
-    )
+            return
 
     con.execute(
-        """
-        CREATE OR REPLACE TABLE dim_product AS
-        WITH distinct_products AS (
-            SELECT DISTINCT
-                stock_code,
-                description
-            FROM silver_sales
-        )
-        SELECT
-            CAST(ROW_NUMBER() OVER (ORDER BY stock_code, description) AS INTEGER) AS product_key,
-            stock_code,
-            description
-        FROM distinct_products;
-        """
+        "CREATE OR REPLACE TEMP TABLE stage_region_lookup (country VARCHAR, region_group VARCHAR);"
     )
 
-    con.execute(
-        """
-        CREATE OR REPLACE TABLE dim_region AS
-        WITH distinct_countries AS (
-            SELECT DISTINCT country
-            FROM silver_sales
-        ),
-        enriched AS (
-            SELECT
-                c.country,
-                COALESCE(
-                    NULLIF(TRIM(l.region_group), ''),
-                    CASE
-                        WHEN LOWER(TRIM(c.country)) = 'united kingdom' THEN 'United Kingdom'
-                        ELSE 'International'
-                    END
-                ) AS region_group
-            FROM distinct_countries c
-            LEFT JOIN stage_region_lookup l
-                ON LOWER(TRIM(c.country)) = LOWER(TRIM(l.country))
-        )
-        SELECT
-            CAST(ROW_NUMBER() OVER (ORDER BY country, region_group) AS INTEGER) AS region_key,
-            country,
-            region_group
-        FROM enriched;
-        """
-    )
 
-    con.execute(
-        """
-        CREATE OR REPLACE TABLE fact_sales AS
-        SELECT
-            CAST(STRFTIME(CAST(s.invoice_date AS DATE), '%Y%m%d') AS INTEGER) AS date_key,
-            p.product_key,
-            r.region_key,
-            s.invoice_no,
-            s.quantity,
-            s.unit_price,
-            s.line_total,
-            CAST(EXTRACT(YEAR FROM s.invoice_date) AS INTEGER) AS year,
-            CAST(EXTRACT(MONTH FROM s.invoice_date) AS INTEGER) AS month
-        FROM silver_sales s
-        INNER JOIN dim_product p
-            ON s.stock_code = p.stock_code
-           AND s.description = p.description
-        INNER JOIN dim_region r
-            ON s.country = r.country;
-        """
-    )
+def build_medallion_tables(
+    con: duckdb.DuckDBPyConnection,
+    sql_dir: Path,
+    bronze_df: pd.DataFrame,
+    region_lookup_df: Optional[pd.DataFrame],
+) -> Dict[str, int]:
+    """Execute Bronze, Quarantine, Silver, and Gold Star Schema SQL files."""
+    con.register("stage_raw_bronze", bronze_df)
+    register_region_lookup(con, region_lookup_df)
+
+    for sql_filename in SQL_PIPELINE_FILES:
+        sql_path = sql_dir / sql_filename
+        if not sql_path.exists():
+            raise FileNotFoundError(f"Missing required SQL script: {sql_path}")
+        con.execute(sql_path.read_text(encoding="utf-8"))
 
     counts: Dict[str, int] = {}
     for tbl in [
@@ -451,10 +257,11 @@ def sync_folder_to_s3(
 
 
 def main() -> None:
-    load_env_file(Path(".env"))
-
     project_root = Path(__file__).resolve().parent.parent
+    load_env_file(project_root / ".env")
+
     data_dir = project_root / "data"
+    sql_dir = project_root / "sql"
     db_path = project_root / os.getenv("DUCKDB_PATH", "retail_bi.duckdb")
 
     data_url = os.getenv("ONLINE_RETAIL_URL", DEFAULT_ONLINE_RETAIL_URL).strip()
@@ -484,7 +291,7 @@ def main() -> None:
 
     con = duckdb.connect(str(db_path))
     try:
-        counts = build_medallion_tables(con, bronze_df, region_lookup_df)
+        counts = build_medallion_tables(con, sql_dir, bronze_df, region_lookup_df)
         export_parquet_artifacts(con, data_dir)
 
         print("Medallion & Gold Star Schema Row Counts:")
