@@ -8,10 +8,6 @@ Python orchestrates ingestion and modular SQL scripts executed in **DuckDB** acr
 
 ## Architecture Overview
 
-![End-to-End Retail BI Medallion ELT Pipeline Architecture](project_pipeline.png)
-
-*(Update the image filename above if your diagram is saved under a different path in the repo.)*
-
 1. **Raw Sources:** Direct HTTPS download of `online_retail_II.xlsx` from the UCI Machine Learning Repository (paired with an optional local `country_region_lookup.csv` mapping).
 2. **Python & DuckDB Orchestrator (`src/run_pipeline.py`):** Fetches data into memory, registers DataFrames in DuckDB, and executes modular SQL scripts from `sql/` with idempotent overwrites.
 3. **Medallion Storage (AWS S3):** Exports each layer as ZSTD-compressed Parquet (`bronze/`, `quarantine/`, `silver/`, and partitioned `gold/` outputs) and syncs to `s3://<bucket-name>/`.
