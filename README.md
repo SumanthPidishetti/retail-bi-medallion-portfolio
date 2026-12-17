@@ -55,7 +55,7 @@ Every single raw row is accounted for across the Medallion layers:
 
 ## Power BI Dashboard & Business Decisions
 
-![Power BI Dashboard Preview](images/dashboard_preview.png)
+![Power BI Dashboard Preview](images/online_retail_dashboard.png)
 
 
 ### Core DAX KPIs
