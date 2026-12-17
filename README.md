@@ -2,17 +2,15 @@
 
 An end-to-end data engineering and business intelligence portfolio project built on the **UCI Online Retail II** dataset (1.06M+ rows). This pipeline transforms messy raw retail spreadsheets into a clean, audited **Gold Star Schema** stored in **AWS S3** and visualized in **Power BI** for reliable business decision-making.
 
----
 
 ## Architecture Overview
 
-<<<<<<< HEAD
 1. **Raw Sources:** Direct HTTPS download of `online_retail_II.xlsx` from the UCI Machine Learning Repository (paired with an optional local `country_region_lookup.csv` mapping).
 2. **Python & DuckDB Orchestrator (`src/run_pipeline.py`):** Fetches data into memory, registers DataFrames in DuckDB, and executes modular SQL scripts from `sql/` with idempotent overwrites.
 3. **Medallion Storage (AWS S3):** Exports each layer as ZSTD-compressed Parquet (`bronze/`, `quarantine/`, `silver/`, and partitioned `gold/` outputs) and syncs to `s3://<bucket-name>/`.
 4. **Gold Star Schema:** Models clean transactions into `fact_sales` (partitioned by `year` and `month`) joined to `dim_date`, `dim_product`, and `dim_region` with primary/foreign key constraints.
 5. **BI & Decisions (Power BI):** Feeds `powerbi/online_retail_dashboard.pbix` for KPI tracking (Net Revenue, Total Orders, Units Sold, AOV), seasonality trends, and regional/product insights.
-=======
+   
 ![End-to-End Retail BI Medallion ELT Pipeline Architecture](images/pipeline.png)
 
 ### Pipeline Flow (ELT Approach)
@@ -26,9 +24,9 @@ An end-to-end data engineering and business intelligence portfolio project built
 3. **Cloud Storage (AWS S3):** `sync_folder_to_s3()` uploads each layer folder (`bronze/`, `quarantine/`, `silver/`, `gold/`) to AWS S3 using `boto3`.
 4. **BI & Visualization (Power BI):** `powerbi/online_retail_dashboard.pbix` connects to the Gold Star Schema via 1-to-many single-direction relationships and DAX measures.
 5. **Business Value:** Enables inventory planning, regional strategy, revenue monitoring, and full auditability of cancelled or invalid records.
->>>>>>> 1650ff3 (Add README with architecture diagram and project details)
 
----
+
+
 
 ## Data Reconciliation
 
@@ -43,7 +41,6 @@ Every single raw row is accounted for across the Medallion layers:
 
 > **Check:** `1,067,371 Bronze = 22,956 Quarantine + 33,883 Duplicates Removed + 1,010,532 Silver / Gold Fact`
 
----
 
 ## Gold Star Schema
 
@@ -54,13 +51,12 @@ Every single raw row is accounted for across the Medallion layers:
 | **`dim_product`** | Dimension | `product_key` | 6,663 unique SKUs: `stock_code` and standardized `description` |
 | **`dim_region`** | Dimension | `region_key` | 43 countries mapped to UK vs. International |
 
----
+
 
 ## Power BI Dashboard & Business Decisions
 
 ![Power BI Dashboard Preview](images/dashboard_preview.png)
 
-*(Tip: Add a screenshot of your Power BI dashboard at `images/dashboard_preview.png` so visitors can preview the visuals right away.)*
 
 ### Core DAX KPIs
 
@@ -76,24 +72,24 @@ Every single raw row is accounted for across the Medallion layers:
 * **Revenue & Pricing Health:** Track trusted net revenue, orders, and AOV without cancelled-order bias.
 * **Auditability:** Trace unusual dips or spikes directly back to `quarantine_sales`.
 
----
+
 
 ## AWS S3 Bucket Layout
 
-```text
+
 s3://retail-bi-portfolio-sumanthpidishetti/
 ├── raw/          (source Excel workbook + country_region_lookup.csv)
 ├── bronze/       (raw snapshot files)
 ├── quarantine/   (flagged invalid/cancelled rows + quarantine_reason)
 ├── silver/       (clean deduplicated transactions)
 └── gold/         (dim_date, dim_product, dim_region, fact_sales/year/month/)
-```
 
----
+
+
 
 ## Repository Structure
 
-```text
+
 retail-bi-medallion-portfolio/
 ├── images/
 │   ├── pipeline_diagram.png
@@ -111,9 +107,9 @@ retail-bi-medallion-portfolio/
 ├── .gitignore
 ├── requirements.txt
 └── README.md
-```
 
----
+
+
 
 ## How to Run Locally
 
